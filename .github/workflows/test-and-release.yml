@@ -1,0 +1,82 @@
+﻿name: Test and Release
+
+on:
+  push:
+    branches: [feature/full-application, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    name: Automated tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install FFmpeg
+        shell: pwsh
+        run: choco install ffmpeg -y --no-progress
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: Run all tests
+        run: pytest tests -v --tb=short
+
+build:
+    name: Build portable Windows release
+    runs-on: windows-latest
+    needs: tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build standalone executable
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name "AnimeAudioPackManager" --collect-all PySide6 main.py
+      - name: Bundle FFmpeg and yt-dlp
+        shell: pwsh
+        run: |
+          $ff = (Get-Command ffmpeg).Source
+          $ffdir = Split-Path $ff
+          New-Item -ItemType Directory -Force -Path "release/AnimeAudioPackManager/ffmpeg/bin" | Out-Null
+          Copy-Item "$ffdir\ffmpeg.exe" "release/AnimeAudioPackManager/ffmpeg/bin/"
+          Copy-Item "$ffdir\ffprobe.exe" "release/AnimeAudioPackManager/ffmpeg/bin/"
+          New-Item -ItemType Directory -Force -Path "release/AnimeAudioPackManager/tools" | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "release/AnimeAudioPackManager/tools/yt-dlp.exe"
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse "dist/AnimeAudioPackManager/*" "release/AnimeAudioPackManager/"
+          Copy-Item "run_portable.bat" "release/AnimeAudioPackManager/"
+          Copy-Item "README.md" "release/AnimeAudioPackManager/"
+          Compress-Archive -Path "release/AnimeAudioPackManager" -DestinationPath "AnimeAudioPackManager-Windows.zip"
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeAudioPackManager-Windows
+          path: AnimeAudioPackManager-Windows.zip
+          retention-days: 90
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.0
+          name: Anime Audio Pack Manager v1.1.0
+          draft: false
+          prerelease: false
+          files: AnimeAudioPackManager-Windows.zip
+          body: |
+            Download AnimeAudioPackManager-Windows.zip, unzip anywhere, and
+            double-click run_portable.bat or AnimeAudioPackManager.exe.
+            FFmpeg and yt-dlp are bundled - no installation needed.
+
+Note: Windows SmartScreen may warn on first run because the exe is
+            unsigned. Click More info then Run anyway.
