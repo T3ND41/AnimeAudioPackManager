@@ -6,7 +6,60 @@ and manage anime audio tracks independently of video files**.
 Get the anime video once — then obtain the English, Japanese, Chinese or
 other dub audio tracks separately, and load them in VLC/MPV when watching.
 
+| | |
+|---|---|
+| **Download (ZIP)** | https://github.com/T3ND41/AnimeAudioPackManager/archive/refs/heads/feature/full-application.zip |
+| **Clone (recommended — self-updating)** | `git clone https://github.com/T3ND41/AnimeAudioPackManager.git` |
+| **Update** | double-click `update_windows.bat` |
+| **Build standalone .exe** | double-click `build_exe.bat` |
+
 ---
+
+## Quick start (3 steps)
+
+1. **Download & install the requirements**
+   - **Python 3.11+** (3.12 recommended): https://www.python.org/downloads/ —
+     tick **"Add python.exe to PATH"**
+   - **FFmpeg** (includes FFprobe): https://www.gyan.dev/ffmpeg/builds/ —
+     unzip to e.g. `C:\ffmpeg`, then add `C:\ffmpeg\bin` to PATH
+   - **yt-dlp** (optional, online sources): https://github.com/yt-dlp/yt-dlp/releases
+2. **Run setup**: right-click `setup_windows.ps1` → *Run with PowerShell*,
+   or in PowerShell:
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass; .\setup_windows.ps1
+   ```
+3. **Launch**: double-click `run_windows.bat`
+
+## Keeping the app updated continuously
+
+**If you cloned with git (recommended):**
+
+Double-click **`update_windows.bat`** any time. It pulls the latest code from
+GitHub, refreshes Python packages, prints your version versus the latest,
+and launches the app. One click, always current.
+
+**If you downloaded the ZIP:**
+
+ZIPs can't update themselves. Download the latest ZIP from the link in the
+table above, or switch to git once:
+
+```powershell
+git clone https://github.com/T3ND41/AnimeAudioPackManager.git
+cd AnimeAudioPackManager
+Set-ExecutionPolicy -Scope Process Bypass; .\setup_windows.ps1
+```
+
+...then use `update_windows.bat` forever after.
+
+To check your version without updating, run `python check_updates.py`.
+
+## Standalone executable (no Python on the target PC)
+
+Run **`build_exe.bat`** (or `python -m PyInstaller --noconfirm --clean
+--onedir --windowed --name AnimeAudioPackManager --collect-all PySide6 main.py`).
+The portable build appears in `dist\AnimeAudioPackManager\` — zip that folder
+to distribute. FFmpeg still needs to be installed on the target machine (or
+point the app at it in **Settings**).
 
 ## What it does
 
@@ -40,55 +93,6 @@ other dub audio tracks separately, and load them in VLC/MPV when watching.
 - Interrupted runs leave `.part` files that are cleaned up and never mistaken
   for complete audio.
 
----
-
-## Installation (beginner-friendly)
-
-### 1. Install Python
-
-Download **Python 3.11 or newer** from https://www.python.org/downloads/
-During installation, **tick "Add python.exe to PATH"** — this is important.
-
-### 2. Install FFmpeg (required)
-
-FFmpeg includes FFprobe; both are needed.
-
-1. Download the "release full" build from https://www.gyan.dev/ffmpeg/builds/
-2. Unzip it, for example to `C:\ffmpeg`
-3. Add `C:\ffmpeg\bin` to your PATH:
-   - Press Start, type "environment variables", open "Edit the system
-     environment variables" → "Environment Variables".
-   - Under "User variables", select `Path` → Edit → New → `C:\ffmpeg\bin` → OK.
-4. Close and reopen any terminal, then check: `ffmpeg -version`
-
-### 3. Install yt-dlp (optional — only for online sources)
-
-Download `yt-dlp.exe` from https://github.com/yt-dlp/yt-dlp/releases and put
-it in a PATH folder (e.g. the same `C:\ffmpeg\bin`), or install with
-`pip install yt-dlp`.
-
-### 4. Set up this app
-
-Double-click **`setup_windows.ps1`** (right-click → *Run with PowerShell*),
-or in PowerShell:
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\setup_windows.ps1
-```
-
-The script creates a virtual environment, installs everything, checks the
-external tools and runs the automated tests.
-
-### 5. Start the app
-
-```powershell
-.venv\Scripts\activate
-python main.py
-```
-
----
-
 ## First-run quick guide
 
 1. **Settings** → set *Anime library folder* and *Audio output folder* → Save.
@@ -111,14 +115,15 @@ python main.py
   the file, or use the Remux feature for a guaranteed single-file experience.
 - Remux produces a **new** MKV next to your original; the original is untouched.
 
----
-
 ## Project structure
 
 ```
 AnimeAudioPackManager/
     main.py                 GUI entry point
     setup_windows.ps1       one-click setup
+    update_windows.bat      one-click updater (git clone)
+    build_exe.bat           standalone .exe builder
+    check_updates.py        version checker
     requirements.txt
     app/                    config, database (SQLite + migrations), models,
                              logging + dependency checker
@@ -143,20 +148,6 @@ pytest tests -v
 Media tests generate their own tiny MKV files with FFmpeg's built-in tone
 generators (fully legal, nothing downloaded) and are skipped automatically
 when FFmpeg is absent.
-
-## Building a standalone Windows executable
-
-Requires Python 3.11+ and the venv from the setup script:
-
-```powershell
-.venv\Scripts\activate
-pip install pyinstaller
-pyinstaller --noconfirm --onedir --windowed --name "AnimeAudioPackManager" --collect-all PySide6 main.py
-```
-
-The distributable app appears in `dist\AnimeAudioPackManager\`. Ship the
-whole folder (it must sit next to FFmpeg on the target machine, or set the
-FFmpeg path in the app's Settings screen).
 
 ## Configuration
 
