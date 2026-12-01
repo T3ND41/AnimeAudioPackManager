@@ -38,8 +38,9 @@ class FileOrganizer:
         p = Path(new_path)
         if not p.exists():
             return False
-        self.db.execute("UPDATE audio_packs SET path=?, status='ok', size_bytes=?, "
-                        "WHERE id=?", (str(p), p.stat().st_size))
+        self.db.execute(
+            "UPDATE audio_packs SET path=?, status='ok', size_bytes=? WHERE id=?",
+            (str(p), p.stat().st_size, pack_id))
         return True
 
     def mark_incomplete(self, pack_id: int) -> None:
