@@ -1,0 +1,1 @@
+PySide6 graphical interface: modern dark theme, 8 navigation screens.
