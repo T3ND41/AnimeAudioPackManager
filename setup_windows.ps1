@@ -1,34 +1,43 @@
-# Anime Audio Pack Manager — Windows setup script
-# Run this file by right-clicking -> "Run with PowerShell" after allowing scripts,
-# or in PowerShell:  Set-ExecutionPolicy -Scope Process Bypass; .\setup_windows.ps1
+# Anime Audio Pack Manager - Windows setup script
+# Run in PowerShell:
+#   Set-ExecutionPolicy -Scope Process Bypass; .\setup_windows.ps1
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
 Write-Host "== Anime Audio Pack Manager setup ==" -ForegroundColor Cyan
 
 # 1. Python check
-try {
-    $py = python --version 2>&1
-    Write-Host "Found $py"
-} catch {
-    Write-Host "Python was not found. Install Python 3.11+ from https://www.python.org/downloads/ " -ForegroundColor Red
+$ver = python --version 2>&1
+if (-Not $ver -or $ver -is [System.Management.Automation.ErrorRecord]) {
+    Write-Host "Python was not found. Install Python 3.11+ from https://www.python.org/downloads/" -ForegroundColor Red
     Write-Host "IMPORTANT: tick 'Add python.exe to PATH' during installation." -ForegroundColor Yellow
     exit 1
 }
+Write-Host "Found $ver"
 
-# 2. Virtual environment
-if (-Not (Test-Path ".venv")) {
+# 2. Virtual environment (optional - falls back to system Python if creation fails)
+$PY = "python"
+if (-Not (Test-Path ".venv\Scripts\python.exe")) {
     Write-Host "Creating virtual environment..."
-    python -m venv .venv
+    python -m venv .venv 2>$null
+    if (Test-Path ".venv\Scripts\python.exe") {
+        $PY = ".\.venv\Scripts\python.exe"
+        Write-Host "Virtual environment ready."
+    } else {
+        Write-Host "Virtual environment could not be created." -ForegroundColor Yellow
+        Write-Host "Common causes: antivirus blocking the new scripts, or the Microsoft Store edition of Python." -ForegroundColor Yellow
+        Write-Host "Falling back to your normal Python installation - everything still works." -ForegroundColor Yellow
+    }
+} else {
+    $PY = ".\.venv\Scripts\python.exe"
+    Write-Host "Using existing virtual environment."
 }
-Write-Host "Activating virtual environment..."
-& ".\.venv\Scripts\Activate.ps1"
 
 # 3. Python dependencies
 Write-Host "Installing Python packages..."
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-pip install pytest
+& $PY -m pip install --upgrade pip
+& $PY -m pip install -r requirements.txt
+& $PY -m pip install pytest
 
 # 4. External tools check (informative, non-blocking)
 Write-Host ""
@@ -44,11 +53,12 @@ foreach ($tool in @("ffmpeg", "ffprobe", "yt-dlp")) {
     }
 }
 
-# 5. Optional quick test run
+# 5. Automated tests (media tests skip themselves if FFmpeg is missing)
 Write-Host ""
-Write-Host "== Running the automated tests (skips media tests if FFmpeg is missing) =="
-pytest tests\ -q
+Write-Host "== Running the automated tests ==" -ForegroundColor Cyan
+& $PY -m pytest tests -q
 
 Write-Host ""
 Write-Host "Setup complete. Start the app with:" -ForegroundColor Green
-Write-Host "    .venv\Scripts\activate; python main.py"
+Write-Host "    $PY main.py"
+Write-Host "Or double-click run_windows.bat"
