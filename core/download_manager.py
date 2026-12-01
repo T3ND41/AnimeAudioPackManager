@@ -1,10 +1,11 @@
 """Background download queue for audio extraction jobs.
 
-- QThread-free; usable from any UI (PySide6 slots wired in ui/).
-- Worker threads with a pause/cancel control per job.
+- Worker threads with pause/cancel control per job.
 - Duplicate prevention: refuses to enqueue the same (episode, language) job
   twice while one is queued or running.
 - Never runs two jobs targeting the same output file.
+- Workers resolve the source video path from the database at run time, so
+  moved/renamed videos are reported instead of crashing the job.
 """
 from __future__ import annotations
 
@@ -39,13 +40,13 @@ class DownloadManager:
         self.ffmpeg_bin = ffmpeg_bin
         self.ffprobe_bin = ffprobe_bin
         self.max_workers = max(1, max_workers)
-        self.queue: Queue[JobRequest] = Queue()
+        self.queue: Queue = Queue()
         self._stop = threading.Event()
         self._active_lock = threading.Lock()
-        self._active_keys: set[tuple] = set()   # (episode_id, lang) currently queued/running
+        self._active_keys: set[tuple] = set()   # (episode_id, lang) queued/running
         self._busy_dests: set[str] = set()
         self._workers: list[threading.Thread] = []
-        self.progress_callback = None            # set by UI: fn(job_db_id, progress, status, msg)
+        self.progress_callback = None            # fn(job_db_id, progress, status, msg)
         self.finished_callback = None           # fn(job_db_id, ok, message)
 
     # ---------- queue control ----------
@@ -78,7 +79,7 @@ class DownloadManager:
         key = (r["episode_id"], r["language_code"])
         with self._active_lock:
             self._active_keys.discard(key)
-            self._busy_dests.discard(r["url_or_path"].lower())
+            self._busy_dests.discard((r["url_or_path"] or "").lower())
         self._emit(job_id, 0.0, "queued", "Requeued")
         # Re-enqueue as a fresh request; worker resolves it from the DB.
         if r["episode_id"] is not None:
@@ -90,10 +91,10 @@ class DownloadManager:
                     "AND language_code=? LIMIT 1", (vf[0]["id"], r["language_code"]))
                 if stream:
                     req = JobRequest(r["episode_id"], vf[0]["id"], stream[0]["stream_index"],
-                                      r["language_code"], Path(r["url_or_path"]), r["source"])
+                                     r["language_code"], Path(r["url_or_path"]), r["source"])
                     with self._active_lock:
                         self._active_keys.add(key)
-                        self._busy_dests.add(r["url_or_path"].lower())
+                        self._busy_dests.add((r["url_or_path"] or "").lower())
                     self.queue.put((job_id, req))
                     return
         self._emit(job_id, 0.0, "failed",
@@ -128,42 +129,67 @@ class DownloadManager:
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                job_id, req = self.queue.get(timeout=1)
+                item = self.queue.get(timeout=1)
             except Empty:
                 continue
-            if job_id is None:
-                break
             try:
-                self._run_job(job_id, req)
+                job_id, req = item
+                if job_id is None:
+                    break
+                try:
+                    self._run_job(job_id, req)
+                finally:
+                    with self._active_lock:
+                        self._active_keys.discard((req.episode_id, req.language_code))
+                        self._busy_dests.discard(str(req.dest).lower())
             finally:
-                with self._active_lock:
-                    self._active_keys.discard((req.episode_id, req.language_code))
-                    self._busy_dests.discard(str(req.dest).lower())
+                # task_done on every item (including poison pills) so that
+                # Queue.join() callers never hang waiting for the queue.
+                self.queue.task_done()
+
+    def _fail(self, job_id: int, msg: str) -> None:
+        self.db.execute("UPDATE download_jobs SET status='failed', error=?, updated_at=? "
+                        "WHERE id=?", (msg, utc_now(), job_id))
+        self._emit(job_id, 0.0, "failed", msg)
+        if self.finished_callback:
+            self.finished_callback(job_id, False, msg)
 
     def _run_job(self, job_id: int, req: JobRequest) -> None:
         row = self.db.query("SELECT status FROM download_jobs WHERE id=?", (job_id,))
         if not row or row[0]["status"] == "cancelled":
             self._emit(job_id, 0.0, "cancelled", "Cancelled before start")
             return
+        vrow = self.db.query("SELECT path FROM video_files WHERE id=?",
+                             (req.video_file_id,))
+        if not vrow:
+            self._fail(job_id, "The source video is no longer in the library "
+                               "(its record was removed). Nothing was extracted.")
+            return
+        video_path = vrow[0]["path"]
+        if not Path(video_path).exists():
+            self._fail(job_id, f"The source video is missing on disk: {video_path}. "
+                               "Reconnect the drive or repair the path, then retry.")
+            return
+
         self.db.execute("UPDATE download_jobs SET status='running', progress=0.1, "
                         "updated_at=? WHERE id=?", (utc_now(), job_id))
         self._emit(job_id, 0.1, "running", "Extracting audio")
         try:
             t0 = time.monotonic()
             dest, mode = audio_extractor.extract_audio(
-                req.video_file_path(), req.stream_index, req.dest,
+                video_path, req.stream_index, req.dest,
                 ffprobe_bin=self.ffprobe_bin, ffmpeg_bin=self.ffmpeg_bin,
                 language_tag=req.language_code, allow_transcode=req.allow_transcode,
             )
             elapsed = max(time.monotonic() - t0, 0.001)
-            size = dest.stat().st_size
-            speed = size / elapsed / 1024
+            speed = dest.stat().st_size / elapsed / 1024
             self.db.execute(
                 "INSERT OR REPLACE INTO audio_packs (episode_id, video_file_id, "
                 "language_code, container, path, size_bytes, source, status, created_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (req.episode_id, req.video_file_id, req.language_code,
-                 dest.suffix.lstrip("."), str(dest), size, req.source, "ok", utc_now()))
+                 dest.suffix.lstrip("."), str(dest), dest.stat().st_size,
+                 req.source, "ok", utc_now()))
             self.db.execute("UPDATE download_jobs SET status='done', progress=1.0, "
                             "updated_at=? WHERE id=?", (utc_now(), job_id))
             self._emit(job_id, 1.0, "done",
@@ -171,8 +197,4 @@ class DownloadManager:
             if self.finished_callback:
                 self.finished_callback(job_id, True, dest.name)
         except Exception as e:
-            self.db.execute("UPDATE download_jobs SET status='failed', error=?, updated_at=? "
-                            "WHERE id=?", (str(e), utc_now(), job_id))
-            self._emit(job_id, 0.0, "failed", str(e))
-            if self.finished_callback:
-                self.finished_callback(job_id, False, str(e))
+            self._fail(job_id, str(e))
