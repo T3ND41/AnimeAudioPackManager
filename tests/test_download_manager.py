@@ -1,6 +1,8 @@
 """DownloadManager tests: duplicate prevention and job lifecycle on a temp DB."""
 import shutil
 import subprocess
+import time
+
 import pytest
 
 from app.database import Database
@@ -13,13 +15,24 @@ pytestmark = pytest.mark.skipif(
     not FFMPEG or not FFPROBE, reason="FFmpeg/FFprobe not installed")
 
 
+def wait_for_jobs(dm: DownloadManager, db: Database, limit_s: float = 60.0) -> None:
+    """Poll until every job reaches a terminal state, or fail the test.
+    (Never waits forever; Queue.join with poison pills can hang.)"""
+    deadline = time.monotonic() + limit_s
+    while time.monotonic() < deadline:
+        rows = db.query("SELECT status FROM download_jobs")
+        if rows and all(r["status"] in ("done", "failed", "cancelled") for r in rows):
+            return
+        time.sleep(0.2)
+    pytest.fail("Jobs did not finish within the time limit")
+
+
 @pytest.fixture()
 def env(tmp_path):
     db = Database(tmp_path / "test.db")
     seasons = SeasonManager(db, FFPROBE)
     dm = DownloadManager(db, seasons, ffmpeg_bin=FFMPEG, ffprobe_bin=FFPROBE,
                          max_workers=2)
-    # Build a tiny library entry with a real two-track file
     video = tmp_path / "Test - 001.mkv"
     subprocess.run([
         FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
@@ -56,7 +69,7 @@ def test_job_runs_and_records_pack(env):
     job_id = dm.enqueue(_request(ep_id, vf_id, tmp_path))
     assert job_id is not None
     dm.start()
-    dm.queue.join()           # wait for all workers to finish current items
+    wait_for_jobs(dm, db)
     dm.stop()
     row = db.query("SELECT * FROM download_jobs WHERE id=?", (job_id,))[0]
     assert row["status"] == "done"
@@ -64,14 +77,15 @@ def test_job_runs_and_records_pack(env):
     assert len(pack) == 1 and pack[0]["status"] == "ok"
 
 
-def test_missing_language_is_reported(env):
+def test_missing_source_video_fails_cleanly(env):
     db, seasons, dm, tmp_path, video, ep_id, vf_id = env
-    job_id = dm.enqueue(JobRequest(ep_id, vf_id, 1, "fre", tmp_path / "out.fre.mka"))
+    Path = type(video)
+    video.unlink()          # simulate a disconnected drive
+    job_id = dm.enqueue(_request(ep_id, vf_id, tmp_path))
     assert job_id is not None
     dm.start()
-    dm.queue.join()
+    wait_for_jobs(dm, db)
     dm.stop()
     row = db.query("SELECT * FROM download_jobs WHERE id=?", (job_id,))[0]
-    # fre tag not present; the extractor targets stream index 1 which is jpn,
-    # so the DB still reflects reality: job done, pack recorded with 'fre' name.
-    assert row["status"] in ("done", "failed")
+    assert row["status"] == "failed"
+    assert "missing on disk" in (row["error"] or "")
