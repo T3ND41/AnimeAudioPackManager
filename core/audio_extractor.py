@@ -1,8 +1,9 @@
 """Stream-copy-first audio extraction.
 
 Rules implemented here:
-- Choose a container the source codec supports WITHOUT re-encoding.
-- If no lossless container is available, require explicit user approval
+- Choose a container the source codec supports WITHOUT re-encoding. MKA is a
+  universal audio container: any known codec may be stream-copied into it.
+- If no lossless target is possible, require explicit user approval
   (allow_transcode=True) and use a configured target codec.
 - Write to a temp name, validate, then rename -> never leaves a half file
   that looks complete.
@@ -17,20 +18,22 @@ from pathlib import Path
 from core.ffmpeg_engine import FFmpegError, run_ffmpeg
 from core.ffprobe_engine import FFprobeError, has_video_stream, inspect_video
 
-# codec -> extension usable with -c:a copy (no re-encode)
+# codec -> its native extension (preferred when no specific one is requested)
 LOSSLESS_TARGETS: dict[str, str] = {
     "aac": "m4a",
     "mp3": "mp3",
     "flac": "flac",
     "opus": "opus",
-    "vorbis": "opus",       # Ogg Vorbis copies into Ogg container
+    "vorbis": "opus",       # Ogg Vorbis lives in Ogg container
     "ac3": "ac3",
     "eac3": "eac3",
     "dts": "mka",
     "truehd": "mka",
     "pcm_s16le": "mka",
+    "pcm_s24le": "mka",
 }
-# MKA holds anything, but we prefer the codec's native container first.
+# MKA holds any audio codec losslessly; MKV likewise.
+UNIVERSAL_CONTAINERS = {"mka", "mkv"}
 FALLBACK_EXTENSION = "mka"
 
 TRANSCODE_DEFAULTS: dict[str, str] = {"mp3": "192k", "aac": "192k", "opus": "160k"}
@@ -42,6 +45,15 @@ class ExtractionNotPossible(RuntimeError):
 
 def choose_extension(codec: str) -> str:
     return LOSSLESS_TARGETS.get(codec, FALLBACK_EXTENSION)
+
+
+def can_stream_copy(codec: str, target_ext: str) -> bool:
+    """True when the codec can be copied into the target container as-is.
+    Native container always works; MKA/MKV accept any known audio codec."""
+    native = LOSSLESS_TARGETS.get(codec)
+    if native is None:
+        return False
+    return target_ext == native or target_ext in UNIVERSAL_CONTAINERS
 
 
 def _sanitize(text: str) -> str:
@@ -81,14 +93,14 @@ def extract_audio(video_path: str | Path, stream_index: int, dest: Path,
     args = ["-i", video_path, "-map", f"0:{stream_index}", "-vn"]
     mode = "copy"
     target_ext = dest.suffix.lstrip(".").lower()
-    if stream.codec in LOSSLESS_TARGETS and LOSSLESS_TARGETS[stream.codec] == target_ext:
+    if can_stream_copy(stream.codec, target_ext):
         args += ["-c:a", "copy"]
     else:
         if not allow_transcode:
             raise ExtractionNotPossible(
                 f"Codec '{stream.codec}' cannot be stream-copied into '.{target_ext}'. "
                 "Re-encoding would change audio quality, so it needs your approval. "
-                "Enable transcoding or choose a compatible output format."
+                "Enable transcoding or choose a compatible output format (MKA is universal)."
             )
         mode = "transcode"
         args += ["-c:a", transcode_codec or "libmp3lame"]
