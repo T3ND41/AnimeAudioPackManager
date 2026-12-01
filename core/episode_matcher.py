@@ -49,14 +49,14 @@ def similarity(a: str, b: str) -> float:
 
 
 def group_duplicates(refs: list[EpisodeRef], threshold: float = 0.92) -> list[list[EpisodeRef]]:
-    """Group refs that parse to the same (season, episode) — likely duplicates.
-    User confirms; nothing is auto-deleted or auto-merged."""
-    by_key: dict[tuple[int | None, int], list[EpisodeRef]] = {}
+    """Group refs that parse to the same episode number — likely duplicates.
+    Season is keyed only when both files agree; many naming conventions omit
+    it entirely. User confirms; nothing is auto-deleted or auto-merged."""
+    by_key: dict[int, list[EpisodeRef]] = {}
     for r in refs:
         if r.episode is None:
             continue
-        key = (r.season, r.episode)
-        by_key.setdefault(key, []).append(r)
+        by_key.setdefault(r.episode, []).append(r)
     return [g for g in by_key.values() if len(g) > 1]
 
 
